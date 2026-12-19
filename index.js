@@ -1,7 +1,7 @@
 import 'dotenv/config'
 import express from "express";
 import cors from "cors";
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 
 const app = express();
 
@@ -31,6 +31,8 @@ const menuItems = db.collection("menuItems");
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// get menu items with optional search, category, location, and sorting
+
 app.get("/menu-items", async (req, res) => {
     try {
         const { search = "", category, location, sort } = req.query;
@@ -49,6 +51,23 @@ app.get("/menu-items", async (req, res) => {
     } catch (err) {
         console.error(err);
         res.status(500).json({ message: "Failed to load menu items" });
+    }
+});
+
+// get a single menu item by ID
+
+app.get("/menu-items/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+
+        const item = await menuItems.findOne({ _id: new ObjectId(id), status: "approved" });
+        if (!item) return res.status(404).json({ message: "Item not found" });
+
+        res.json(item);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load item" });
     }
 });
 
