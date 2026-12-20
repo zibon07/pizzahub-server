@@ -130,6 +130,50 @@ app.post("/menu-items", async (req, res) => {
     }
 });
 
+// get all menu items for admin review, with optional status filter
+
+const STATUSES = ["pending", "approved", "rejected"];
+
+// TODO: protect (admin only)
+app.get("/admin/menu-items", async (req, res) => {
+  try {
+    const { status } = req.query;
+    const filter = STATUSES.includes(status) ? { status } : {};
+    const result = await menuItems.find(filter).sort({ createdAt: -1 }).toArray();
+    res.json(result);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load items" });
+  }
+});
+
+// update the status of a menu item (admin only, approve or reject)
+
+// TODO: protect (admin only)
+app.patch("/menu-items/:id/status", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+    if (!["approved", "rejected"].includes(status)) {
+      return res.status(400).json({ message: "Status must be approved or rejected" });
+    }
+
+    const result = await menuItems.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { status, reviewedAt: new Date() } }
+    );
+    if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
+
+    res.json({ message: `Item ${status}` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to update item" });
+  }
+});
+
+
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
 });
