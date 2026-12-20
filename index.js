@@ -30,6 +30,7 @@ const db = client.db("pizzahub")
 const menuItems = db.collection("menuItems");
 const orders = db.collection("orders");
 const users = db.collection("user"); // Better Auth's user collection
+const transactions = db.collection("transactions"); // stays empty until the Stripe step
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -592,6 +593,100 @@ app.patch("/admin/users/:id/block", async (req, res) => {
         console.error(err);
         res.status(500).json({ message: "Failed to update user" });
     }
+});
+
+
+// get an overview of items and orders for a vendor, customer, or admin
+
+const ITEM_STATUSES = ["pending", "approved", "rejected", "inactive"];
+const ORDER_STATUSES = ["pending", "accepted", "rejected", "cancelled"];
+
+const groupByStatus = (collection, match) =>
+  collection.aggregate([{ $match: match }, { $group: { _id: "$status", count: { $sum: 1 } } }]).toArray();
+
+// turns [{ _id: "pending", count: 2 }] into { pending: 2, approved: 0, ... }
+const toCounts = (rows, keys) =>
+  Object.fromEntries(keys.map((k) => [k, rows.find((r) => r._id === k)?.count ?? 0]));
+
+const sum = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+
+// vendor overview includes total items, active items, orders by status, and subscription plan
+
+// TODO: protect (vendor only), take vendorId from the verified token
+app.get("/vendor/overview", async (req, res) => {
+  try {
+    const { vendorId } = req.query;
+    if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+
+    const [itemRows, orderRows, vendor] = await Promise.all([
+      groupByStatus(menuItems, { vendorId }),
+      groupByStatus(orders, { vendorId }),
+      ObjectId.isValid(vendorId)
+        ? users.findOne(userIdFilter(vendorId), { projection: { subscriptionPlan: 1 } })
+        : null,
+    ]);
+
+    const items = toCounts(itemRows, ITEM_STATUSES);
+
+    res.json({
+      totalItems: sum(items),
+      activeItems: items.approved, // "active" means approved and visible
+      items,
+      orders: toCounts(orderRows, ORDER_STATUSES),
+      plan: vendor?.subscriptionPlan ?? "free",
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load overview" });
+  }
+});
+
+
+// customer overview includes total orders and orders by status
+
+// TODO: protect (customer only), take customerId from the verified token
+app.get("/customer/overview", async (req, res) => {
+  try {
+    const { customerId } = req.query;
+    if (!isText(customerId)) return res.status(400).json({ message: "customerId is required" });
+
+    const counts = toCounts(await groupByStatus(orders, { customerId }), ORDER_STATUSES);
+    res.json({ total: sum(counts), orders: counts });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load overview" });
+  }
+});
+
+// admin overview includes total users, items, orders, and transactions
+
+// TODO: protect (admin only)
+app.get("/admin/overview", async (req, res) => {
+  try {
+    const [totalUsers, vendors, customers, admins, itemRows, orderRows, totalTransactions] = await Promise.all([
+      users.countDocuments(),
+      users.countDocuments({ role: "vendor" }),
+      users.countDocuments({ role: { $in: ["customer", null] } }), // accounts without a role count as customers
+      users.countDocuments({ role: "admin" }),
+      groupByStatus(menuItems, {}),
+      groupByStatus(orders, {}),
+      transactions.countDocuments(),
+    ]);
+
+    const items = toCounts(itemRows, ITEM_STATUSES);
+
+    res.json({
+      totalUsers, vendors, customers, admins,
+      totalItems: sum(items),
+      pendingItems: items.pending,
+      items,
+      orders: toCounts(orderRows, ORDER_STATUSES),
+      totalTransactions,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load overview" });
+  }
 });
 
 
