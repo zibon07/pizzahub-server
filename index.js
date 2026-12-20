@@ -28,6 +28,7 @@ await connectToMongoDB();
 const db = client.db("pizzahub")
 
 const menuItems = db.collection("menuItems");
+const orders = db.collection("orders");
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -88,7 +89,9 @@ const isText = (v) => typeof v === "string" && v.trim().length > 0;
 // 
 
 function parseItem(body) {
+
     const { itemName, category, price, location, description, images } = body;
+
 
     if (![itemName, location, description].every(isText)) return { error: "All fields are required" };
     if (!ALLOWED_CATEGORIES.includes(category)) return { error: "Invalid category" };
@@ -112,7 +115,7 @@ function parseItem(body) {
             price: numericPrice,
             location: location.trim(),
             description: description.trim(),
-            images,
+            images: [...new Set(images)],
         },
     };
 }
@@ -242,46 +245,46 @@ app.patch("/menu-items/:id/availability", async (req, res) => {
 
 // TODO: protect (vendor only)
 app.get("/vendor/menu-items/:id", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { vendorId } = req.query;
-    if (!ObjectId.isValid(id) || !isText(vendorId)) return res.status(404).json({ message: "Item not found" });
+    try {
+        const { id } = req.params;
+        const { vendorId } = req.query;
+        if (!ObjectId.isValid(id) || !isText(vendorId)) return res.status(404).json({ message: "Item not found" });
 
-    const item = await menuItems.findOne({ _id: new ObjectId(id), vendorId });
-    if (!item) return res.status(404).json({ message: "Item not found" });
+        const item = await menuItems.findOne({ _id: new ObjectId(id), vendorId });
+        if (!item) return res.status(404).json({ message: "Item not found" });
 
-    res.json(item);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Failed to load item" });
-  }
+        res.json(item);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load item" });
+    }
 });
 
 // update a menu item (vendor only, sends for review again)
 
 // TODO: protect (vendor only)
 app.put("/menu-items/:id", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { vendorId } = req.body;
+    try {
+        const { id } = req.params;
+        const { vendorId } = req.body;
 
-    if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
-    if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+        if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
 
-    const { data, error } = parseItem(req.body);
-    if (error) return res.status(400).json({ message: error });
+        const { data, error } = parseItem(req.body);
+        if (error) return res.status(400).json({ message: error });
 
-    const result = await menuItems.updateOne(
-      { _id: new ObjectId(id), vendorId }, // ownership is part of the query
-      { $set: { ...data, status: "pending", updatedAt: new Date() } }
-    );
-    if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
+        const result = await menuItems.updateOne(
+            { _id: new ObjectId(id), vendorId }, // ownership is part of the query
+            { $set: { ...data, status: "pending", updatedAt: new Date() } }
+        );
+        if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
 
-    res.json({ message: "Item updated and sent for review" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Failed to update item" });
-  }
+        res.json({ message: "Item updated and sent for review" });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to update item" });
+    }
 });
 
 
@@ -306,6 +309,83 @@ app.delete("/menu-items/:id", async (req, res) => {
         res.status(500).json({ message: "Failed to delete item" });
     }
 });
+
+
+// order a menu item (customer only, one active order per item per date)
+
+
+
+const ACTIVE_ORDER_STATUSES = ["pending", "accepted"];
+
+// Bangladesh date as YYYY-MM-DD, so "today" is right whatever timezone the server runs in
+const todayInDhaka = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+
+const isValidDate = (s) =>
+    typeof s === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+    !Number.isNaN(Date.parse(s)) &&
+    new Date(s).toISOString().slice(0, 10) === s; // rejects impossible dates like 2026-02-31
+
+
+// TODO: protect (customer only), take customerId from the verified token
+app.post("/orders", async (req, res) => {
+    try {
+        const { itemId, customerId, deliveryDate, deliveryAddress, message = "" } = req.body;
+
+        if (!ObjectId.isValid(itemId) || !isText(customerId)) {
+            return res.status(400).json({ message: "Invalid order request" });
+        }
+        if (!isValidDate(deliveryDate)) {
+            return res.status(400).json({ message: "Choose a valid delivery date" });
+        }
+        if (deliveryDate < todayInDhaka()) {
+            return res.status(400).json({ message: "Delivery date can't be in the past" });
+        }
+        if (!isText(deliveryAddress) || deliveryAddress.trim().length < 5 || deliveryAddress.length > 300) {
+            return res.status(400).json({ message: "Enter a full delivery address (5 to 300 characters)" });
+        }
+        if (typeof message !== "string" || message.length > 500) {
+            return res.status(400).json({ message: "Message must be under 500 characters" });
+        }
+
+        // the item decides who the vendor is, and only approved items can be ordered
+        const item = await menuItems.findOne({ _id: new ObjectId(itemId), status: "approved" });
+        if (!item) return res.status(404).json({ message: "This item isn't available" });
+        if (!item.vendorId) return res.status(409).json({ message: "This item can't be ordered yet" });
+        if (item.vendorId === customerId) {
+            return res.status(403).json({ message: "You can't order your own item" });
+        }
+
+        // no second active order for the same item and delivery date
+        const duplicate = await orders.findOne({
+            itemId: item._id,
+            customerId,
+            deliveryDate,
+            status: { $in: ACTIVE_ORDER_STATUSES },
+        });
+        if (duplicate) {
+            return res.status(409).json({ message: "You already have an active order for this item on that date" });
+        }
+
+        const doc = {
+            itemId: item._id,
+            vendorId: item.vendorId,
+            customerId,
+            deliveryDate,
+            deliveryAddress: deliveryAddress.trim(),
+            message: message.trim(),
+            status: "pending", // always set by the server
+            createdAt: new Date(),
+        };
+
+        const result = await orders.insertOne(doc);
+        res.status(201).json({ insertedId: result.insertedId });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to place order" });
+    }
+});
+
 
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
