@@ -136,43 +136,112 @@ const STATUSES = ["pending", "approved", "rejected"];
 
 // TODO: protect (admin only)
 app.get("/admin/menu-items", async (req, res) => {
-  try {
-    const { status } = req.query;
-    const filter = STATUSES.includes(status) ? { status } : {};
-    const result = await menuItems.find(filter).sort({ createdAt: -1 }).toArray();
-    res.json(result);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Failed to load items" });
-  }
+    try {
+        const { status } = req.query;
+        const filter = STATUSES.includes(status) ? { status } : {};
+        const result = await menuItems.find(filter).sort({ createdAt: -1 }).toArray();
+        res.json(result);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load items" });
+    }
 });
 
 // update the status of a menu item (admin only, approve or reject)
 
 // TODO: protect (admin only)
 app.patch("/menu-items/:id/status", async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { status } = req.body;
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
 
-    if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
-    if (!["approved", "rejected"].includes(status)) {
-      return res.status(400).json({ message: "Status must be approved or rejected" });
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+        if (!["approved", "rejected"].includes(status)) {
+            return res.status(400).json({ message: "Status must be approved or rejected" });
+        }
+
+        const result = await menuItems.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { status, reviewedAt: new Date() } }
+        );
+        if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
+
+        res.json({ message: `Item ${status}` });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to update item" });
     }
-
-    const result = await menuItems.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { status, reviewedAt: new Date() } }
-    );
-    if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
-
-    res.json({ message: `Item ${status}` });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Failed to update item" });
-  }
 });
 
+
+// get all menu items for a specific vendor, sorted by creation date
+
+
+// TODO: protect (vendor only), take vendorId from the verified token
+app.get("/vendor/menu-items", async (req, res) => {
+    try {
+        const { vendorId } = req.query;
+        if (!vendorId) return res.status(400).json({ message: "vendorId is required" });
+
+        const result = await menuItems.find({ vendorId }).sort({ createdAt: -1 }).toArray();
+        res.json(result);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load your items" });
+    }
+});
+
+// update the availability of a menu item (vendor only, active/inactive toggle)
+
+// TODO: protect (vendor only), TODO: enforce the 3 active item limit when re-activating on the free plan
+app.patch("/menu-items/:id/availability", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { vendorId, active } = req.body;
+
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+        if (!vendorId || typeof active !== "boolean") {
+            return res.status(400).json({ message: "vendorId and active (true/false) are required" });
+        }
+
+        const from = active ? "inactive" : "approved";
+        const to = active ? "approved" : "inactive";
+
+        const result = await menuItems.updateOne(
+            { _id: new ObjectId(id), vendorId, status: from },
+            { $set: { status: to } }
+        );
+        if (result.matchedCount === 0) {
+            return res.status(404).json({ message: "Item not found or can't be changed" });
+        }
+
+        res.json({ status: to });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to update availability" });
+    }
+});
+
+// delete a menu item (vendor only)
+
+// TODO: protect (vendor only)
+app.delete("/menu-items/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { vendorId } = req.query;
+
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+        if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+
+        const result = await menuItems.deleteOne({ _id: new ObjectId(id), vendorId });
+        if (result.deletedCount === 0) return res.status(404).json({ message: "Item not found" });
+
+        res.json({ message: "Item deleted" });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to delete item" });
+    }
+});
 
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
