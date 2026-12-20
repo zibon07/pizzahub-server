@@ -29,6 +29,7 @@ const db = client.db("pizzahub")
 
 const menuItems = db.collection("menuItems");
 const orders = db.collection("orders");
+const users = db.collection("user"); // Better Auth's user collection
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -315,7 +316,7 @@ app.delete("/menu-items/:id", async (req, res) => {
 
 
 
-const ACTIVE_ORDER_STATUSES = ["pending", "accepted"];
+
 
 // Bangladesh date as YYYY-MM-DD, so "today" is right whatever timezone the server runs in
 const todayInDhaka = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
@@ -355,6 +356,7 @@ app.post("/orders", async (req, res) => {
         if (item.vendorId === customerId) {
             return res.status(403).json({ message: "You can't order your own item" });
         }
+        const ACTIVE_ORDER_STATUSES = ["pending", "accepted"];
 
         // no second active order for the same item and delivery date
         const duplicate = await orders.findOne({
@@ -387,6 +389,146 @@ app.post("/orders", async (req, res) => {
 });
 
 
+// get all orders for a specific customer, sorted by creation date
+
+
+// TODO: protect (customer only), take customerId from the verified token
+app.get("/customer/orders", async (req, res) => {
+    try {
+        const { customerId } = req.query;
+        if (!isText(customerId)) return res.status(400).json({ message: "customerId is required" });
+
+        const result = await orders
+            .aggregate([
+                { $match: { customerId } },
+                { $sort: { createdAt: -1 } },
+                { $lookup: { from: "menuItems", localField: "itemId", foreignField: "_id", as: "item" } },
+                { $unwind: { path: "$item", preserveNullAndEmptyArrays: true } },
+                {
+                    $project: {
+                        itemId: 1, vendorId: 1, deliveryDate: 1, deliveryAddress: 1, message: 1, status: 1, createdAt: 1,
+                        "item.itemName": 1, "item.images": 1, "item.vendorName": 1, "item.price": 1,
+                    },
+                },
+            ])
+            .toArray();
+
+        res.json(result);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load your orders" });
+    }
+});
+
+// cancel an order (customer only)
+
+// TODO: protect (customer only)
+app.patch("/orders/:id/cancel", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { customerId } = req.body;
+
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Order not found" });
+        if (!isText(customerId)) return res.status(400).json({ message: "customerId is required" });
+
+        // ownership AND "still pending" are both part of the query
+        const result = await orders.updateOne(
+            { _id: new ObjectId(id), customerId, status: "pending" },
+            { $set: { status: "cancelled", cancelledAt: new Date() } }
+        );
+
+        if (result.matchedCount === 0) {
+            const existing = await orders.findOne({ _id: new ObjectId(id), customerId });
+            if (!existing) return res.status(404).json({ message: "Order not found" });
+            return res.status(409).json({ message: `Only pending orders can be cancelled (this one is ${existing.status})` });
+        }
+
+        res.json({ status: "cancelled" });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to cancel order" });
+    }
+});
+
+
+// get all orders for a specific vendor, sorted by creation date
+
+
+// TODO: protect (vendor only), take vendorId from the verified token
+app.get("/vendor/orders", async (req, res) => {
+    try {
+        const { vendorId } = req.query;
+        if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+
+        const list = await orders
+            .aggregate([
+                { $match: { vendorId } },
+                { $sort: { createdAt: -1 } },
+                { $lookup: { from: "menuItems", localField: "itemId", foreignField: "_id", as: "item" } },
+                { $unwind: { path: "$item", preserveNullAndEmptyArrays: true } },
+                {
+                    $project: {
+                        itemId: 1, customerId: 1, deliveryDate: 1, deliveryAddress: 1, message: 1, status: 1, createdAt: 1,
+                        "item.itemName": 1, "item.images": 1, "item.price": 1,
+                    },
+                },
+            ])
+            .toArray();
+
+        // attach customer details from Better Auth's user collection
+        const ids = [...new Set(list.map((o) => o.customerId))];
+        const objectIds = ids.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+        const found = await users
+            .find({ $or: [{ _id: { $in: objectIds } }, { _id: { $in: ids } }] }, { projection: { name: 1, email: 1, image: 1 } })
+            .toArray();
+        const byId = new Map(found.map((u) => [String(u._id), u]));
+
+        res.json(
+            list.map((o) => {
+                const u = byId.get(o.customerId);
+                return { ...o, customer: u ? { name: u.name, email: u.email, image: u.image } : null };
+            })
+        );
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load orders" });
+    }
+});
+
+// update the status of an order (vendor only, accept or reject)
+
+// TODO: protect (vendor only)
+app.patch("/orders/:id/status", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { vendorId, status } = req.body;
+
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Order not found" });
+        if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+        if (!["accepted", "rejected"].includes(status)) {
+            return res.status(400).json({ message: "Status must be accepted or rejected" });
+        }
+
+        // this vendor's order, and still pending: all part of one update
+        const result = await orders.updateOne(
+            { _id: new ObjectId(id), vendorId, status: "pending" },
+            { $set: { status, reviewedAt: new Date() } }
+        );
+
+        if (result.matchedCount === 0) {
+            const existing = await orders.findOne({ _id: new ObjectId(id), vendorId });
+            if (!existing) return res.status(404).json({ message: "Order not found" });
+            return res.status(409).json({ message: `This order is already ${existing.status}` });
+        }
+
+        res.json({ status });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to update order" });
+    }
+});
+
+    
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
 });
