@@ -84,41 +84,56 @@ const ALLOWED_CATEGORIES = [
 
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
 
-// TODO: protect (vendor only), take vendor identity from the verified token, enforce the 3-item free limit
-app.post("/menu-items", async (req, res) => {
-    try {
-        const { itemName, category, price, location, description, images, vendorId, vendorName } = req.body;
 
-        if (![itemName, location, description, vendorId, vendorName].every(isText)) {
-            return res.status(400).json({ message: "All fields are required" });
-        }
-        if (!ALLOWED_CATEGORIES.includes(category)) {
-            return res.status(400).json({ message: "Invalid category" });
-        }
-        const numericPrice = Number(price);
-        if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-            return res.status(400).json({ message: "Price must be a number above 0" });
-        }
-        if (
-            !Array.isArray(images) ||
-            images.length < 1 ||
-            images.length > 4 ||
-            !images.every((u) => typeof u === "string" && /^https:\/\//.test(u))
-        ) {
-            return res.status(400).json({ message: "Provide 1 to 4 image links" });
-        }
+// 
 
-        const doc = {
+function parseItem(body) {
+    const { itemName, category, price, location, description, images } = body;
+
+    if (![itemName, location, description].every(isText)) return { error: "All fields are required" };
+    if (!ALLOWED_CATEGORIES.includes(category)) return { error: "Invalid category" };
+
+    const numericPrice = Number(price);
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) return { error: "Price must be a number above 0" };
+
+    if (
+        !Array.isArray(images) ||
+        images.length < 1 ||
+        images.length > 4 ||
+        !images.every((u) => typeof u === "string" && /^https:\/\//.test(u))
+    ) {
+        return { error: "Provide 1 to 4 image links" };
+    }
+
+    return {
+        data: {
             itemName: itemName.trim(),
             category,
             price: numericPrice,
             location: location.trim(),
             description: description.trim(),
             images,
+        },
+    };
+}
+
+
+// TODO: protect (vendor only), take vendor identity from the verified token, enforce the 3 active item limit
+app.post("/menu-items", async (req, res) => {
+    try {
+        const { vendorId, vendorName } = req.body;
+        if (![vendorId, vendorName].every(isText)) {
+            return res.status(400).json({ message: "All fields are required" });
+        }
+
+        const { data, error } = parseItem(req.body);
+        if (error) return res.status(400).json({ message: error });
+
+        const doc = {
+            ...data,
             vendorId,
             vendorName: vendorName.trim(),
             status: "pending", // set by the server, never taken from the client
-            isActive: true,
             createdAt: new Date(),
         };
 
@@ -221,6 +236,55 @@ app.patch("/menu-items/:id/availability", async (req, res) => {
         res.status(500).json({ message: "Failed to update availability" });
     }
 });
+
+
+// get a specific menu item for a vendor
+
+// TODO: protect (vendor only)
+app.get("/vendor/menu-items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { vendorId } = req.query;
+    if (!ObjectId.isValid(id) || !isText(vendorId)) return res.status(404).json({ message: "Item not found" });
+
+    const item = await menuItems.findOne({ _id: new ObjectId(id), vendorId });
+    if (!item) return res.status(404).json({ message: "Item not found" });
+
+    res.json(item);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load item" });
+  }
+});
+
+// update a menu item (vendor only, sends for review again)
+
+// TODO: protect (vendor only)
+app.put("/menu-items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { vendorId } = req.body;
+
+    if (!ObjectId.isValid(id)) return res.status(404).json({ message: "Item not found" });
+    if (!isText(vendorId)) return res.status(400).json({ message: "vendorId is required" });
+
+    const { data, error } = parseItem(req.body);
+    if (error) return res.status(400).json({ message: error });
+
+    const result = await menuItems.updateOne(
+      { _id: new ObjectId(id), vendorId }, // ownership is part of the query
+      { $set: { ...data, status: "pending", updatedAt: new Date() } }
+    );
+    if (result.matchedCount === 0) return res.status(404).json({ message: "Item not found" });
+
+    res.json({ message: "Item updated and sent for review" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to update item" });
+  }
+});
+
+
 
 // delete a menu item (vendor only)
 
