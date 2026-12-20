@@ -528,7 +528,73 @@ app.patch("/orders/:id/status", async (req, res) => {
     }
 });
 
-    
+
+// get all users with optional search and role filter (admin only)
+
+
+const USER_ROLES = ["customer", "vendor", "admin"];
+
+// Better Auth may store _id as an ObjectId or as text, so match either
+const userIdFilter = (id) => ({ _id: { $in: [new ObjectId(id), id] } });
+
+// TODO: protect (admin only)
+app.get("/admin/users", async (req, res) => {
+    try {
+        const { search = "", role } = req.query;
+        const filter = {};
+
+        if (search.trim()) {
+            const pattern = { $regex: escapeRegex(search.trim()), $options: "i" };
+            filter.$or = [{ name: pattern }, { email: pattern }];
+        }
+
+        if (USER_ROLES.includes(role)) {
+            // accounts created before the role field existed count as customers
+            filter.role = role === "customer" ? { $in: ["customer", null] } : role;
+        }
+
+        const result = await users
+            .find(filter, { projection: { name: 1, email: 1, image: 1, role: 1, isBlocked: 1, createdAt: 1 } })
+            .sort({ createdAt: -1 })
+            .limit(200)
+            .toArray();
+
+        res.json(result);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to load users" });
+    }
+});
+
+// TODO: protect (admin only)
+app.patch("/admin/users/:id/block", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { blocked } = req.body;
+
+        if (!ObjectId.isValid(id)) return res.status(404).json({ message: "User not found" });
+        if (typeof blocked !== "boolean") return res.status(400).json({ message: "blocked must be true or false" });
+
+        // admins can never be blocked, and that rule is part of the query itself
+        const result = await users.updateOne(
+            { ...userIdFilter(id), role: { $ne: "admin" } },
+            { $set: { isBlocked: blocked, updatedAt: new Date() } }
+        );
+
+        if (result.matchedCount === 0) {
+            const existing = await users.findOne(userIdFilter(id), { projection: { role: 1 } });
+            if (!existing) return res.status(404).json({ message: "User not found" });
+            return res.status(403).json({ message: "Admin accounts can't be blocked" });
+        }
+
+        res.json({ isBlocked: blocked });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to update user" });
+    }
+});
+
+
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
 });
