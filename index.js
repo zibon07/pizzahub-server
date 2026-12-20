@@ -71,6 +71,65 @@ app.get("/menu-items/:id", async (req, res) => {
     }
 });
 
+// add a new menu item (vendor only, 3 free items limit)
+
+const ALLOWED_CATEGORIES = [
+    "Classic Pizzas",
+    "Vegetarian Pizzas",
+    "Meat Lovers",
+    "Specialty / Gourmet Pizzas",
+    "Sides & Appetizers",
+    "Beverages & Desserts",
+];
+
+const isText = (v) => typeof v === "string" && v.trim().length > 0;
+
+// TODO: protect (vendor only), take vendor identity from the verified token, enforce the 3-item free limit
+app.post("/menu-items", async (req, res) => {
+    try {
+        const { itemName, category, price, location, description, images, vendorId, vendorName } = req.body;
+
+        if (![itemName, location, description, vendorId, vendorName].every(isText)) {
+            return res.status(400).json({ message: "All fields are required" });
+        }
+        if (!ALLOWED_CATEGORIES.includes(category)) {
+            return res.status(400).json({ message: "Invalid category" });
+        }
+        const numericPrice = Number(price);
+        if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+            return res.status(400).json({ message: "Price must be a number above 0" });
+        }
+        if (
+            !Array.isArray(images) ||
+            images.length < 1 ||
+            images.length > 4 ||
+            !images.every((u) => typeof u === "string" && /^https:\/\//.test(u))
+        ) {
+            return res.status(400).json({ message: "Provide 1 to 4 image links" });
+        }
+
+        const doc = {
+            itemName: itemName.trim(),
+            category,
+            price: numericPrice,
+            location: location.trim(),
+            description: description.trim(),
+            images,
+            vendorId,
+            vendorName: vendorName.trim(),
+            status: "pending", // set by the server, never taken from the client
+            isActive: true,
+            createdAt: new Date(),
+        };
+
+        const result = await menuItems.insertOne(doc);
+        res.status(201).json({ insertedId: result.insertedId });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "Failed to add item" });
+    }
+});
+
 app.get("/", (req, res) => {
     res.send("pizza hub server is hubbing!");
 });
