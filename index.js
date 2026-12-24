@@ -11,7 +11,7 @@ const PORT = process.env.PORT || 5000;
 app.post("/stripe/webhook", express.raw({ type: "application/json" }), stripeWebhook);
 
 app.use(express.json());
-app.use(cors({ origin: process.env.CLIENT_URL ?? "http://localhost:3000" })); // set CLIENT_URL when you deploy
+app.use(cors({ origin: process.env.AUTH_URL ?? "http://localhost:3000" })); // set CLIENT_URL when you deploy
 
 const client = new MongoClient(
     `mongodb+srv://${process.env.DB_USERNAME}:${process.env.DB_PASSWORD}@cluster0.o8bkmbg.mongodb.net/`
@@ -592,3 +592,6 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
 });
+
+
+export default app;
