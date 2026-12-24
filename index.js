@@ -3,9 +3,12 @@ import express from "express";
 import cors from "cors";
 import { MongoClient, ObjectId } from "mongodb";
 import { createAuth } from "./auth.js";
+import { setupBilling, stripeWebhook } from "./billing.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+app.post("/stripe/webhook", express.raw({ type: "application/json" }), stripeWebhook);
 
 app.use(express.json());
 app.use(cors({ origin: process.env.CLIENT_URL ?? "http://localhost:3000" })); // set CLIENT_URL when you deploy
@@ -32,6 +35,8 @@ const { requireAuth, requireRole } = createAuth(users);
 const asVendor = [requireAuth, requireRole("vendor")];
 const asCustomer = [requireAuth, requireRole("customer")];
 const asAdmin = [requireAuth, requireRole("admin")];
+
+setupBilling(app, { menuItems, users, transactions, asVendor, asAdmin });
 
 /* ---------- helpers ---------- */
 
