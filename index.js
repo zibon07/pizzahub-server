@@ -3,7 +3,7 @@ import express from "express";
 import cors from "cors";
 import { MongoClient, ObjectId } from "mongodb";
 import { createAuth } from "./auth.js";
-import { setupBilling, stripeWebhook } from "./billing.js";
+import { setupBilling, stripeWebhook, markPremium } from "./billing.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -120,7 +120,7 @@ app.get("/menu-items", async (req, res) => {
         if (sort === "price-asc") sortOption = { price: 1 };
         if (sort === "price-desc") sortOption = { price: -1 };
 
-        res.json(await menuItems.find(filter).sort(sortOption).toArray());
+        res.json(await markPremium(await menuItems.find(filter).sort(sortOption).toArray()));
     } catch (err) {
         console.error(err);
         res.status(500).json({ message: "Failed to load menu items" });
@@ -135,7 +135,8 @@ app.get("/menu-items/:id", async (req, res) => {
         const item = await menuItems.findOne({ _id: new ObjectId(id), status: "approved" });
         if (!item) return res.status(404).json({ message: "Item not found" });
 
-        res.json(item);
+        const [marked] = await markPremium([item]);
+        res.json(marked);
     } catch (err) {
         console.error(err);
         res.status(500).json({ message: "Failed to load item" });

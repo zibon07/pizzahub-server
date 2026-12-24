@@ -128,6 +128,14 @@ export async function stripeWebhook(req, res) {
     }
 }
 
+export async function markPremium(items) {
+    const list = await deps.users
+        .find({ subscriptionPlan: "premium", subscriptionExpiresAt: { $gt: new Date() } }, { projection: { _id: 1 } })
+        .toArray();
+    const ids = new Set(list.map((u) => String(u._id)));
+    return items.map((i) => ({ ...i, isPremium: ids.has(i.vendorId) }));
+}
+
 export function setupBilling(app, { menuItems, users, transactions, asVendor, asAdmin }) {
     deps = { menuItems, users, transactions, stripe: new Stripe(process.env.STRIPE_SECRET_KEY) };
 
